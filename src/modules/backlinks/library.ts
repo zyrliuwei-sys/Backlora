@@ -1,5 +1,6 @@
 import {
   and,
+  asc,
   count,
   desc,
   eq,
@@ -35,7 +36,9 @@ import {
 } from '@/config/backlinks';
 import {
   backlink,
+  backlinkBatchMember,
   backlinkImportBatch,
+  user,
   userBacklink,
   type Backlink,
   type NewBacklink,
@@ -433,6 +436,13 @@ export async function favoriteIds(userId: string): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
+function libraryBatchLinks(q: ReturnType<typeof db>, condition?: SQL) {
+  return q
+    .select({ id: backlinkBatchMember.batchId })
+    .from(backlinkBatchMember)
+    .where(and(eq(backlinkBatchMember.libraryId, userBacklink.id), condition));
+}
+
 export async function listMine(
   userId: string,
   f: {
@@ -462,8 +472,11 @@ export async function listMine(
     c.push(eq(backlink.category, f.category));
   if (f.enabled === 'enabled') c.push(eq(userBacklink.enabled, true));
   if (f.enabled === 'disabled') c.push(eq(userBacklink.enabled, false));
-  if (f.batch === 'unbatched') c.push(isNull(userBacklink.batchId));
-  else if (f.batch) c.push(eq(userBacklink.batchId, f.batch));
+  if (f.batch === 'unbatched') c.push(notExists(libraryBatchLinks(db())));
+  else if (f.batch)
+    c.push(
+      exists(libraryBatchLinks(db(), eq(backlinkBatchMember.batchId, f.batch)))
+    );
   const where = and(...c);
 
   const [{ total }] = await db()
@@ -521,8 +534,12 @@ export async function listImportBatches(
       })
       .from(backlinkImportBatch)
       .leftJoin(
+        backlinkBatchMember,
+        eq(backlinkBatchMember.batchId, backlinkImportBatch.id)
+      )
+      .leftJoin(
         userBacklink,
-        and(eq(userBacklink.batchId, backlinkImportBatch.id), member)
+        and(eq(userBacklink.id, backlinkBatchMember.libraryId), member)
       )
       .where(owner)
       .groupBy(backlinkImportBatch.id)
@@ -536,7 +553,7 @@ export async function listImportBatches(
     db()
       .select({ unbatched: count() })
       .from(userBacklink)
-      .where(and(member, isNull(userBacklink.batchId))),
+      .where(and(member, notExists(libraryBatchLinks(db())))),
   ]);
   return { list, total, unbatched };
 }
@@ -545,20 +562,24 @@ export async function listImportBatches(
 export async function resolveImportBatches(userId: string, batchIds: string[]) {
   if (!batchIds.length) throw new BacklinkError('Select at least one batch');
   const named = batchIds.filter((id) => id !== 'unbatched');
-  const byName = named.length
-    ? sql`${userBacklink.batchId} in (
-        select ${backlinkImportBatch.id} from ${backlinkImportBatch}
-        where ${backlinkImportBatch.userId} = ${userId}
-          and ${backlinkImportBatch.id} in (select value from json_each(${JSON.stringify(named)}))
-      )`
+  const byBatch = named.length
+    ? exists(
+        libraryBatchLinks(
+          db(),
+          sql`${backlinkBatchMember.batchId} in (select value from json_each(${JSON.stringify(named)}))`
+        )
+      )
     : undefined;
   const group = or(
-    byName,
-    batchIds.includes('unbatched') ? isNull(userBacklink.batchId) : undefined
+    byBatch,
+    batchIds.includes('unbatched')
+      ? notExists(libraryBatchLinks(db()))
+      : undefined
   );
   const rows: { id: string }[] = await db()
-    .select({ id: userBacklink.backlinkId })
+    .select({ id: sql<string>`min(${userBacklink.backlinkId})` })
     .from(userBacklink)
+    .innerJoin(backlink, eq(backlink.id, userBacklink.backlinkId))
     .where(
       and(
         eq(userBacklink.userId, userId),
@@ -566,6 +587,7 @@ export async function resolveImportBatches(userId: string, batchIds: string[]) {
         group
       )
     )
+    .groupBy(backlink.link)
     .limit(MAX_ADD_BATCH + 1);
   if (rows.length > MAX_ADD_BATCH)
     throw new BacklinkError(
@@ -578,8 +600,7 @@ export async function resolveImportBatches(userId: string, batchIds: string[]) {
 function libraryMembershipInsert(
   q: ReturnType<typeof db>,
   userId: string,
-  ids: string[],
-  batchId: string | null = null
+  ids: string[]
 ) {
   const saved = alias(backlink, 'saved_backlink');
   const membership = q
@@ -595,14 +616,7 @@ function libraryMembershipInsert(
   const existing = q
     .select({ id: saved.id })
     .from(saved)
-    .where(
-      and(
-        eq(saved.link, backlink.link),
-        // A named import may group the original unbatched membership in place.
-        batchId ? ne(saved.id, backlink.id) : undefined,
-        exists(membership)
-      )
-    );
+    .where(and(eq(saved.link, backlink.link), exists(membership)));
   const now = Date.now();
   return q.insert(userBacklink).select(
     q
@@ -610,7 +624,7 @@ function libraryMembershipInsert(
         id: sql`lower(hex(randomblob(16)))`,
         userId: sql`${userId}`,
         backlinkId: sql`min(${backlink.id})`,
-        batchId: sql`${batchId}`,
+        batchId: sql`null`,
         source: sql`'favorite'`,
         quality: sql`'unrated'`,
         notes: sql`''`,
@@ -764,18 +778,55 @@ export async function batchRemoveMine(
   if (!batchId || (backlinkIds && backlinkIds.length === 0))
     throw new BacklinkError('Select a batch and at least one backlink');
 
-  const group =
-    batchId === 'unbatched'
-      ? isNull(userBacklink.batchId)
-      : eq(userBacklink.batchId, batchId);
   const selected = backlinkIds
     ? sql`${userBacklink.backlinkId} in (select value from json_each(${JSON.stringify(backlinkIds)}))`
     : undefined;
-  const removed = await db()
-    .delete(userBacklink)
-    .where(and(eq(userBacklink.userId, userId), group, selected))
-    .returning({ id: userBacklink.id });
-  return { deleted: removed.length };
+  const owner = and(eq(userBacklink.userId, userId), selected);
+  if (batchId === 'unbatched') {
+    const removed = await db()
+      .delete(userBacklink)
+      .where(and(owner, notExists(libraryBatchLinks(db()))))
+      .returning({ id: userBacklink.id });
+    return { deleted: removed.length };
+  }
+
+  const inBatch = eq(backlinkBatchMember.batchId, batchId);
+  const [removed, unlinked] = (await atomic((q) => [
+    q
+      .delete(userBacklink)
+      .where(
+        and(
+          owner,
+          exists(libraryBatchLinks(q, inBatch)),
+          notExists(
+            libraryBatchLinks(q, ne(backlinkBatchMember.batchId, batchId))
+          )
+        )
+      )
+      .returning({ id: userBacklink.id }),
+    q
+      .delete(backlinkBatchMember)
+      .where(
+        and(
+          inBatch,
+          inArray(
+            backlinkBatchMember.libraryId,
+            q.select({ id: userBacklink.id }).from(userBacklink).where(owner)
+          )
+        )
+      )
+      .returning({ id: backlinkBatchMember.libraryId }),
+    !backlinkIds &&
+      q
+        .delete(backlinkImportBatch)
+        .where(
+          and(
+            eq(backlinkImportBatch.userId, userId),
+            eq(backlinkImportBatch.id, batchId)
+          )
+        ),
+  ])) as [{ id: string }[], { id: string }[]];
+  return { deleted: removed.length + unlinked.length };
 }
 
 export async function clearMine(userId: string) {
@@ -872,43 +923,78 @@ async function ensureLibraryEntries(
 
 async function saveNamedImport(userId: string, name: string, ids: string[]) {
   if (!ids.length) return { added: 0 };
-  const owner = eq(backlinkImportBatch.userId, userId);
-  const noLinks = sql`not exists (
-    select 1 from ${userBacklink}
-    where ${userBacklink.userId} = ${userId}
-      and ${userBacklink.batchId} = ${backlinkImportBatch.id}
-  )`;
-  const [emptyBatch]: { id: string }[] = await db()
-    .select({ id: backlinkImportBatch.id })
-    .from(backlinkImportBatch)
-    .where(and(owner, eq(backlinkImportBatch.name, name), noLinks))
-    .orderBy(desc(backlinkImportBatch.createdAt), desc(backlinkImportBatch.id))
-    .limit(1);
-  const batchId = emptyBatch?.id ?? getUuid();
-  await atomic((q) => [
-    !emptyBatch &&
-      q.insert(backlinkImportBatch).values({ id: batchId, userId, name }),
-    libraryMembershipInsert(q, userId, ids, batchId).onConflictDoUpdate({
-      target: [userBacklink.userId, userBacklink.backlinkId],
-      set: { batchId },
-      setWhere: isNull(userBacklink.batchId),
-    }),
-    !emptyBatch &&
+  const newBatchId = getUuid();
+  const [, , inserted] = await atomic((q) => {
+    const batch = q
+      .select({ id: backlinkImportBatch.id })
+      .from(backlinkImportBatch)
+      .where(
+        and(
+          eq(backlinkImportBatch.userId, userId),
+          eq(backlinkImportBatch.name, name)
+        )
+      )
+      .orderBy(asc(backlinkImportBatch.createdAt), asc(backlinkImportBatch.id))
+      .limit(1);
+    const inputs = alias(backlink, 'imported_backlink');
+    const importedUrls = q
+      .select({ link: inputs.link })
+      .from(inputs)
+      .where(
+        and(
+          or(eq(inputs.visibility, 'public'), eq(inputs.ownerUserId, userId)),
+          sql`${inputs.id} in (select value from json_each(${JSON.stringify(ids)}))`
+        )
+      );
+    return [
+      q.insert(backlinkImportBatch).select(
+        q
+          .select({
+            id: sql`${newBatchId}`,
+            userId: user.id,
+            name: sql`${name}`,
+            createdAt: sql`${Date.now()}`,
+          })
+          .from(user)
+          .where(and(eq(user.id, userId), notExists(batch)))
+      ),
+      libraryMembershipInsert(q, userId, ids).onConflictDoNothing(),
+      q
+        .insert(backlinkBatchMember)
+        .select(
+          q
+            .select({
+              batchId: sql`(${batch})`,
+              libraryId: sql`min(${userBacklink.id})`,
+            })
+            .from(userBacklink)
+            .innerJoin(backlink, eq(backlink.id, userBacklink.backlinkId))
+            .where(
+              and(
+                eq(userBacklink.userId, userId),
+                inArray(backlink.link, importedUrls)
+              )
+            )
+            .groupBy(backlink.link)
+        )
+        .onConflictDoNothing()
+        .returning({ id: backlinkBatchMember.libraryId }),
       q
         .delete(backlinkImportBatch)
-        .where(and(owner, eq(backlinkImportBatch.id, batchId), noLinks)),
-  ]);
-  const [{ added }] = await db()
-    .select({ added: count() })
-    .from(userBacklink)
-    .where(
-      and(
-        eq(userBacklink.userId, userId),
-        eq(userBacklink.batchId, batchId),
-        sql`${userBacklink.backlinkId} in (select value from json_each(${JSON.stringify(ids)}))`
-      )
-    );
-  return { added };
+        .where(
+          and(
+            eq(backlinkImportBatch.id, newBatchId),
+            notExists(
+              q
+                .select({ id: backlinkBatchMember.libraryId })
+                .from(backlinkBatchMember)
+                .where(eq(backlinkBatchMember.batchId, newBatchId))
+            )
+          )
+        ),
+    ];
+  });
+  return { added: (inserted as { id: string }[]).length };
 }
 
 /** Both personal and website URL import entry points save through this function. */

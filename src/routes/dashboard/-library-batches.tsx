@@ -131,7 +131,9 @@ function LibraryLinks({
           type="button"
           size="sm"
           variant="outline"
-          disabled={!batch.count || remove.isPending}
+          disabled={
+            remove.isPending || (batch.id === 'unbatched' && !batch.count)
+          }
           onClick={async () => {
             if (
               await confirm({
@@ -294,11 +296,13 @@ export function LibraryBatches() {
                   {open && (
                     <LibraryLinks
                       batch={batch}
-                      onCleared={() =>
+                      onCleared={() => {
                         setExpanded((current) =>
                           current === id ? null : current
-                        )
-                      }
+                        );
+                        if (id !== 'unbatched' && rows.length === 1 && page > 1)
+                          setPage(page - 1);
+                      }}
                     />
                   )}
                 </li>

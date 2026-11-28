@@ -43,11 +43,13 @@ type AddInput =
 
 function SelectionFooter({
   count,
+  batches = false,
   pending,
   onAdd,
   onCancel,
 }: {
   count: number;
+  batches?: boolean;
   pending: boolean;
   onAdd: () => void;
   onCancel?: () => void;
@@ -55,7 +57,9 @@ function SelectionFooter({
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
       <p className="text-muted-foreground text-sm tabular-nums" role="status">
-        {m['dash.add.selected']({ count })}
+        {batches
+          ? m['dash.add.selected_batches']({ count })
+          : m['dash.add.selected']({ count })}
       </p>
       <div className="ms-auto flex gap-2">
         {onCancel && (
@@ -64,7 +68,9 @@ function SelectionFooter({
           </Button>
         )}
         <Button
-          disabled={pending || count === 0 || count > MAX_ADD_BATCH}
+          disabled={
+            pending || count === 0 || (!batches && count > MAX_ADD_BATCH)
+          }
           onClick={onAdd}
         >
           {m['dash.add.submit_website']()}
@@ -223,11 +229,9 @@ function SuccessfulPicker({
 function LibraryPicker({
   selected,
   onChange,
-  selectedCount,
 }: {
-  selected: Map<string, number>;
-  onChange: (batches: Map<string, number>) => void;
-  selectedCount: number;
+  selected: Set<string>;
+  onChange: (batches: Set<string>) => void;
 }) {
   const [page, setPage] = useState(1);
   const pageSize = 20;
@@ -292,8 +296,8 @@ function LibraryPicker({
                 checked={selected.has(id)}
                 disabled={!count && !selected.has(id)}
                 onCheckedChange={(checked) => {
-                  const next = new Map(selected);
-                  if (checked) next.set(id, count);
+                  const next = new Set(selected);
+                  if (checked) next.add(id);
                   else next.delete(id);
                   onChange(next);
                 }}
@@ -309,8 +313,8 @@ function LibraryPicker({
       {total > pageSize && (
         <Pager page={page} pageSize={pageSize} total={total} onPage={setPage} />
       )}
-      {selectedCount > MAX_ADD_BATCH && (
-        <p className="text-destructive text-xs" role="alert">
+      {selected.size > 0 && (
+        <p className="text-muted-foreground text-xs">
           {m['dash.add.batch_limit']({ max: MAX_ADD_BATCH })}
         </p>
       )}
@@ -330,12 +334,8 @@ export function AddBacklinksPanel({
   defaultTab?: 'library' | 'successful';
 }) {
   const queryClient = useQueryClient();
-  const [selectedBatches, setSelectedBatches] = useState<Map<string, number>>(
-    () => new Map()
-  );
-  const selectedCount = [...selectedBatches.values()].reduce(
-    (total, count) => total + count,
-    0
+  const [selectedBatches, setSelectedBatches] = useState<Set<string>>(
+    () => new Set()
   );
 
   const add = useMutation({
@@ -408,13 +408,13 @@ export function AddBacklinksPanel({
         <LibraryPicker
           selected={selectedBatches}
           onChange={setSelectedBatches}
-          selectedCount={selectedCount}
         />
         <SelectionFooter
-          count={selectedCount}
+          count={selectedBatches.size}
+          batches
           pending={add.isPending}
           onCancel={onCancel}
-          onAdd={() => add.mutate({ batchIds: [...selectedBatches.keys()] })}
+          onAdd={() => add.mutate({ batchIds: [...selectedBatches] })}
         />
       </TabsContent>
       <TabsContent value="successful" className="min-w-0">

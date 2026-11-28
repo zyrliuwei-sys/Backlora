@@ -9,6 +9,7 @@ import { sql } from 'drizzle-orm';
 import {
   index,
   integer,
+  primaryKey,
   real,
   sqliteTable,
   text,
@@ -904,6 +905,22 @@ export const userBacklink = table(
     uniqueIndex('uq_user_backlink').on(t.userId, t.backlinkId),
     index('idx_user_backlink_backlink').on(t.backlinkId),
     index('idx_user_backlink_user_batch').on(t.userId, t.batchId),
+  ]
+);
+
+export const backlinkBatchMember = table(
+  'backlink_batch_member',
+  {
+    batchId: text('batch_id')
+      .notNull()
+      .references(() => backlinkImportBatch.id, { onDelete: 'cascade' }),
+    libraryId: text('library_id')
+      .notNull()
+      .references(() => userBacklink.id, { onDelete: 'cascade' }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.batchId, t.libraryId] }),
+    index('idx_backlink_batch_member_library').on(t.libraryId),
   ]
 );
 

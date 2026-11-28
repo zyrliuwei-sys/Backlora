@@ -4,6 +4,16 @@ Read this when a project built from this template pulls newer template code.
 Entries are newest first. Apply **every entry dated after the template version
 the project last pulled**, oldest of those first.
 
+## 2026-11-28 — Let an external URL belong to several library batches
+
+Apply `drizzle/0008_backlink_batch_memberships.sql` before deploying. The
+migration copies existing batch memberships into a new table. The previous
+Worker's writes continue to sync during deployment. Each URL retains one
+library entry, and importing into an existing batch name appends missing
+members. Deleting a batch preserves entries still used by other batches and
+all website submission history. Existing same-name batches remain available
+until their contents are reconciled.
+
 ## 2026-11-28 — Retry temporary backlink blockers once after the first pass
 
 When the unfiltered free website queue has finished its first pass, the next

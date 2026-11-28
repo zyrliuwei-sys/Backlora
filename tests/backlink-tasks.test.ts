@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -31,7 +31,7 @@ if (process.env.BACKLINK_D1 === '1') {
   const sqlite = createClient({ url: process.env.DATABASE_URL! });
   const ddl = (
     await sqlite.execute(
-      "select sql from sqlite_master where sql is not null and name not like 'sqlite_%' and name not like '__drizzle%' order by type = 'index'"
+      "select sql from sqlite_master where sql is not null and name not like 'sqlite_%' and name not like '__drizzle%' and tbl_name != 'backlink_batch_member' order by type = 'index'"
     )
   ).rows.map((r) => String(r.sql));
   sqlite.close();
@@ -41,6 +41,12 @@ if (process.env.BACKLINK_D1 === '1') {
     persist: { path: join(directory, 'd1') },
   });
   for (const statement of ddl) await proxy.env.DB.prepare(statement).run();
+  const batchMigration = await readFile(
+    new URL('../drizzle/0008_backlink_batch_memberships.sql', import.meta.url),
+    'utf8'
+  );
+  for (const statement of batchMigration.split('--> statement-breakpoint'))
+    await proxy.env.DB.prepare(statement).run();
   (globalThis as any).__CF_ENV__ = proxy.env;
   process.env.DATABASE_PROVIDER = 'd1';
   disposeD1 = proxy.dispose;
@@ -821,17 +827,48 @@ test('website URL and CSV imports save target URLs to the personal library', asy
   assert.ok(list.every((link) => link.visibility === 'private'));
 });
 
-test('simultaneous named imports of the same URL add it to the library once', async () => {
+test('simultaneous named imports share the library entry without losing either batch', async () => {
   const id = await fixture();
   const urls = ['https://batch.example.test/shared'];
   const results = await Promise.all([
     importToMine(id, { batchName: 'Batch A', urls }),
     importToMine(id, { batchName: 'Batch B', urls }),
+    importToMine(id, { batchName: 'Batch B', urls }),
   ]);
-  assert.deepEqual(results.map((result) => result.added).sort(), [0, 1]);
+  assert.deepEqual(results.map((result) => result.added).sort(), [0, 1, 1]);
   const { list } = await listImportBatches(id, 1, 10);
-  assert.equal(list.length, 1);
-  assert.equal(list[0].count, 1);
+  assert.deepEqual(
+    Object.fromEntries(list.map((batch) => [batch.name, batch.count])),
+    { 'Batch A': 1, 'Batch B': 1 }
+  );
+  const shared = (
+    await listMine(id, { search: urls[0], page: 1, pageSize: 10 })
+  ).list;
+  assert.equal(shared.length, 1);
+  assert.deepEqual(
+    await addToWebsite(id, id, { batchIds: list.map((batch) => batch.id) }),
+    { added: 1, skipped: 0 }
+  );
+  const first = list.find((batch) => batch.name === 'Batch A')!;
+  const second = list.find((batch) => batch.name === 'Batch B')!;
+  assert.deepEqual(await batchRemoveMine(id, first.id), { deleted: 1 });
+  assert.deepEqual((await listImportBatches(id, 1, 10)).list, [second]);
+  assert.equal(
+    (await listMine(id, { batch: second.id, page: 1, pageSize: 10 })).list[0]
+      .libraryId,
+    shared[0].libraryId
+  );
+  assert.deepEqual(await batchRemoveMine(id, second.id, [shared[0].id]), {
+    deleted: 1,
+  });
+  assert.equal(
+    (await listMine(id, { search: urls[0], page: 1, pageSize: 10 })).total,
+    0
+  );
+  assert.equal(
+    (await listRecords(id, { websiteId: id, page: 1, pageSize: 10 })).total,
+    1
+  );
 });
 
 test('website batch imports share library naming, URL deduplication, and retry behavior', async () => {
@@ -858,13 +895,13 @@ test('website batch imports share library naming, URL deduplication, and retry b
     added: 2,
     skipped: 2,
     invalid: 1,
-    libraryAdded: 2,
+    libraryAdded: 3,
   });
   const batches = await listImportBatches(id, 1, 10);
   assert.equal(batches.total, 2);
   assert.equal(batches.unbatched, 0);
   const batch = batches.list.find((item) => item.name === 'Website batch')!;
-  assert.equal(batch.count, 2);
+  assert.equal(batch.count, 3);
   assert.equal(batches.list.find((item) => item.name === 'Previous')?.count, 1);
   assert.deepEqual(await addToWebsite(id, id, payload), {
     added: 0,
@@ -877,7 +914,7 @@ test('website batch imports share library naming, URL deduplication, and retry b
   // The same batch is now available as a library selection for other sites.
   assert.deepEqual(
     await addToWebsite(id, `${id}-other`, { batchIds: [batch.id] }),
-    { added: 2, skipped: 0 }
+    { added: 3, skipped: 0 }
   );
   const records = await db()
     .select({ targetUrl: websiteBacklink.targetUrl })
@@ -906,7 +943,7 @@ test('new imports deduplicate normalized URLs without dropping other paths or qu
         'https://dedupe.example.test/another#duplicate',
       ],
     }),
-    { added: 2, skipped: 2, invalid: 0 }
+    { added: 3, skipped: 1, invalid: 0 }
   );
   const links = await listMine(id, { page: 1, pageSize: 10, search: 'dedupe' });
   assert.deepEqual(
@@ -998,12 +1035,12 @@ test('reimporting an existing unbatched URL fills the matching empty batch', asy
   assert.deepEqual(
     await importToMine(id, { batchName: 'Another batch', urls: [link] }),
     {
-      added: 0,
-      skipped: 1,
+      added: 1,
+      skipped: 0,
       invalid: 0,
     }
   );
-  assert.equal((await listImportBatches(id, 1, 10)).total, 1);
+  assert.equal((await listImportBatches(id, 1, 10)).total, 2);
 });
 
 test('adding selected batches uses enabled personal links and skips website duplicates', async () => {

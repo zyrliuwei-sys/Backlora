@@ -70,10 +70,14 @@ const isGuard = (s: any): s is AtomicGuard => s?.kind === 'guard';
 /**
  * Run `build(q)`'s steps atomically. `q` is the executor to build every
  * statement from (a transaction or the batch-capable db) — never `db()`.
+ * Results follow the order of non-falsy steps.
  */
-export async function atomic(build: (q: any) => AtomicStep[]): Promise<void> {
+export async function atomic(
+  build: (q: any) => AtomicStep[]
+): Promise<unknown[]> {
   if (mode() === 'transaction') {
-    await db().transaction(async (tx: any) => {
+    return db().transaction(async (tx: any) => {
+      const results: unknown[] = [];
       for (const step of build(tx)) {
         if (!step) continue;
         if (isGuard(step)) {
@@ -86,12 +90,13 @@ export async function atomic(build: (q: any) => AtomicStep[]): Promise<void> {
             .for('update');
           if (rows.some((r) => Number(r.ok) !== 1))
             throw new AtomicGuardError(step.message);
+          results.push(undefined);
         } else {
-          await step;
+          results.push(await step);
         }
       }
+      return results;
     });
-    return;
   }
 
   // Batch: a guard becomes an UPDATE that nulls a NOT NULL column on any row
@@ -112,9 +117,9 @@ export async function atomic(build: (q: any) => AtomicStep[]): Promise<void> {
       })
       .where(step.where);
   });
-  if (!statements.length) return;
+  if (!statements.length) return [];
   try {
-    await q.batch(statements);
+    return await q.batch(statements);
   } catch (error) {
     const text = errorText(error);
     const failed = guards.find((g) =>
