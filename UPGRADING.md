@@ -4,6 +4,13 @@ Read this when a project built from this template pulls newer template code.
 Entries are newest first. Apply **every entry dated after the template version
 the project last pulled**, oldest of those first.
 
+## 2026-11-29 — Create a new batch for each named import
+
+Named imports create a separate batch using the submitted name. If the same
+owner already has that name, the server returns HTTP 409 and the import form
+keeps the input. Deleting the old batch frees the name for reuse. This applies
+to imports from My Library and website projects. No migration is required.
+
 ## 2026-11-28 — Let an external URL belong to several library batches
 
 Apply `drizzle/0008_backlink_batch_memberships.sql` before deploying. The

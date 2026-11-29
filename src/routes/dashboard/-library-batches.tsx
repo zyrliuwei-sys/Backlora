@@ -68,7 +68,11 @@ function LibraryLinks({
         'dashboard-stats',
       ])
         queryClient.invalidateQueries({ queryKey: [key] });
-      toast.success(m['dash.my.removed_count']({ count: deleted }));
+      toast.success(
+        deletion.mode === 'batch' && batch.id !== 'unbatched'
+          ? m['dash.my.batch_removed']({ name: batch.name })
+          : m['dash.my.removed_count']({ count: deleted })
+      );
     },
     onError: (error: Error) => toast.error(error.message),
   });

@@ -830,12 +830,30 @@ test('website URL and CSV imports save target URLs to the personal library', asy
 test('simultaneous named imports share the library entry without losing either batch', async () => {
   const id = await fixture();
   const urls = ['https://batch.example.test/shared'];
-  const results = await Promise.all([
+  const results = await Promise.allSettled([
     importToMine(id, { batchName: 'Batch A', urls }),
     importToMine(id, { batchName: 'Batch B', urls }),
     importToMine(id, { batchName: 'Batch B', urls }),
   ]);
-  assert.deepEqual(results.map((result) => result.added).sort(), [0, 1, 1]);
+  assert.equal(
+    results.filter(
+      (result) => result.status === 'fulfilled' && result.value.added === 1
+    ).length,
+    2
+  );
+  const rejected = results.filter((result) => result.status === 'rejected');
+  assert.equal(rejected.length, 1);
+  assert.match(rejected[0].reason.message, /Batch name already exists/);
+  assert.equal(rejected[0].reason.status, 409);
+  const unexpected = 'https://batch.example.test/not-imported';
+  await assert.rejects(
+    importToMine(id, { batchName: 'Batch A', urls: [unexpected] }),
+    { status: 409 }
+  );
+  assert.equal(
+    (await listMine(id, { search: unexpected, page: 1, pageSize: 10 })).total,
+    0
+  );
   const { list } = await listImportBatches(id, 1, 10);
   assert.deepEqual(
     Object.fromEntries(list.map((batch) => [batch.name, batch.count])),
@@ -871,7 +889,7 @@ test('simultaneous named imports share the library entry without losing either b
   );
 });
 
-test('website batch imports share library naming, URL deduplication, and retry behavior', async () => {
+test('website batch imports create a new named batch and share URL deduplication', async () => {
   const id = await fixture();
   const other = await fixture();
   const existing = 'https://shared-library.example.test/existing';
@@ -903,12 +921,7 @@ test('website batch imports share library naming, URL deduplication, and retry b
   const batch = batches.list.find((item) => item.name === 'Website batch')!;
   assert.equal(batch.count, 3);
   assert.equal(batches.list.find((item) => item.name === 'Previous')?.count, 1);
-  assert.deepEqual(await addToWebsite(id, id, payload), {
-    added: 0,
-    skipped: 4,
-    invalid: 1,
-    libraryAdded: 0,
-  });
+  await assert.rejects(addToWebsite(id, id, payload), { status: 409 });
   assert.equal((await listImportBatches(id, 1, 10)).total, 2);
 
   // The same batch is now available as a library selection for other sites.
@@ -990,7 +1003,7 @@ test('catalog IDs with the same URL do not add a second copy to a personal libra
   );
 });
 
-test('reimporting an existing unbatched URL fills the matching empty batch', async (t) => {
+test('deleting a batch frees its name for a fresh import without changing an existing URL', async (t) => {
   const id = await fixture();
   const link = `https://directory.example.test/${id}`;
   const batchId = `${id}-empty`;
@@ -1013,15 +1026,23 @@ test('reimporting an existing unbatched URL fills the matching empty batch', asy
     await db().delete(backlink).where(eq(backlink.id, publicId));
   });
 
-  const result = await importToMine(id, {
+  const payload = {
     batchName: 'Saved links',
     urls: [link],
-  });
+  };
+  await assert.rejects(importToMine(id, payload), { status: 409 });
+  assert.deepEqual((await listImportBatches(id, 1, 10)).list, [
+    { id: batchId, name: 'Saved links', count: 0 },
+  ]);
+  await batchRemoveMine(id, batchId);
+  assert.equal((await listImportBatches(id, 1, 10)).total, 0);
+  const result = await importToMine(id, payload);
   assert.deepEqual(result, { added: 1, skipped: 0, invalid: 0 });
   const batches = await listImportBatches(id, 1, 10);
-  assert.deepEqual(batches.list, [
-    { id: batchId, name: 'Saved links', count: 1 },
-  ]);
+  assert.equal(batches.list.length, 1);
+  assert.notEqual(batches.list[0].id, batchId);
+  assert.equal(batches.list[0].name, 'Saved links');
+  assert.equal(batches.list[0].count, 1);
   assert.equal(batches.unbatched, 0);
   const {
     list: [entry],

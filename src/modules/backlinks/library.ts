@@ -1,6 +1,5 @@
 import {
   and,
-  asc,
   count,
   desc,
   eq,
@@ -25,6 +24,7 @@ import {
   CONFIDENCES,
   COST_TYPES,
   domainOf,
+  DUPLICATE_BATCH_NAME,
   LINK_TYPES,
   MAX_ADD_BATCH,
   MAX_BATCH_NAME_LENGTH,
@@ -921,21 +921,27 @@ async function ensureLibraryEntries(
   });
 }
 
+function namedImportBatch(
+  q: ReturnType<typeof db>,
+  userId: string,
+  name: string
+) {
+  return q
+    .select({ id: backlinkImportBatch.id })
+    .from(backlinkImportBatch)
+    .where(
+      and(
+        eq(backlinkImportBatch.userId, userId),
+        eq(backlinkImportBatch.name, name)
+      )
+    )
+    .limit(1);
+}
+
 async function saveNamedImport(userId: string, name: string, ids: string[]) {
   if (!ids.length) return { added: 0 };
-  const newBatchId = getUuid();
-  const [, , inserted] = await atomic((q) => {
-    const batch = q
-      .select({ id: backlinkImportBatch.id })
-      .from(backlinkImportBatch)
-      .where(
-        and(
-          eq(backlinkImportBatch.userId, userId),
-          eq(backlinkImportBatch.name, name)
-        )
-      )
-      .orderBy(asc(backlinkImportBatch.createdAt), asc(backlinkImportBatch.id))
-      .limit(1);
+  const batchId = getUuid();
+  const [, , , inserted] = await atomic((q) => {
     const inputs = alias(backlink, 'imported_backlink');
     const importedUrls = q
       .select({ link: inputs.link })
@@ -947,24 +953,21 @@ async function saveNamedImport(userId: string, name: string, ids: string[]) {
         )
       );
     return [
-      q.insert(backlinkImportBatch).select(
-        q
-          .select({
-            id: sql`${newBatchId}`,
-            userId: user.id,
-            name: sql`${name}`,
-            createdAt: sql`${Date.now()}`,
-          })
-          .from(user)
-          .where(and(eq(user.id, userId), notExists(batch)))
-      ),
+      guard({
+        table: user,
+        column: 'id',
+        where: eq(user.id, userId),
+        require: notExists(namedImportBatch(q, userId, name)),
+        message: DUPLICATE_BATCH_NAME,
+      }),
+      q.insert(backlinkImportBatch).values({ id: batchId, userId, name }),
       libraryMembershipInsert(q, userId, ids).onConflictDoNothing(),
       q
         .insert(backlinkBatchMember)
         .select(
           q
             .select({
-              batchId: sql`(${batch})`,
+              batchId: sql`${batchId}`,
               libraryId: sql`min(${userBacklink.id})`,
             })
             .from(userBacklink)
@@ -983,16 +986,23 @@ async function saveNamedImport(userId: string, name: string, ids: string[]) {
         .delete(backlinkImportBatch)
         .where(
           and(
-            eq(backlinkImportBatch.id, newBatchId),
+            eq(backlinkImportBatch.id, batchId),
             notExists(
               q
                 .select({ id: backlinkBatchMember.libraryId })
                 .from(backlinkBatchMember)
-                .where(eq(backlinkBatchMember.batchId, newBatchId))
+                .where(eq(backlinkBatchMember.batchId, batchId))
             )
           )
         ),
     ];
+  }).catch((error: unknown) => {
+    if (
+      error instanceof AtomicGuardError &&
+      error.message === DUPLICATE_BATCH_NAME
+    )
+      throw new BacklinkError(DUPLICATE_BATCH_NAME, 409);
+    throw error;
   });
   return { added: (inserted as { id: string }[]).length };
 }
@@ -1006,6 +1016,9 @@ export async function importUrlsToMine(
   const name = typeof batchName === 'string' ? batchName.trim() : '';
   if (batchName !== undefined && (!name || name.length > MAX_BATCH_NAME_LENGTH))
     throw new BacklinkError('Invalid batch name');
+
+  if (name && (await namedImportBatch(db(), userId, name)).length)
+    throw new BacklinkError(DUPLICATE_BATCH_NAME, 409);
 
   const { ids, invalid, duplicates } = await ensureEntriesForUrls(userId, urls);
   const { added } = name

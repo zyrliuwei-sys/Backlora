@@ -4,7 +4,11 @@ import { Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { z } from 'zod';
 
-import { MAX_ADD_BATCH, MAX_BATCH_NAME_LENGTH } from '@/config/backlinks';
+import {
+  DUPLICATE_BATCH_NAME,
+  MAX_ADD_BATCH,
+  MAX_BATCH_NAME_LENGTH,
+} from '@/config/backlinks';
 import { m } from '@/paraglide/messages.js';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -52,8 +56,12 @@ export function BatchImportForm({
         });
         if (completed) formApi.reset();
       } catch (error) {
+        const message =
+          error instanceof Error ? error.message : m['common.error.message']();
         toast.error(
-          error instanceof Error ? error.message : m['common.error.message']()
+          message === DUPLICATE_BATCH_NAME
+            ? m['dash.my.batch_name_taken']()
+            : message
         );
       }
     },
