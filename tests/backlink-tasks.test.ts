@@ -321,12 +321,26 @@ test('successful targets use original entry URLs and create fresh destination ta
     { list: [{ url: submitted, status: 'submitted' }], total: 1 }
   );
   assert.deepEqual(await listSuccessfulTargets(owner, destination, page), {
-    list: [
-      { url: known, status: 'live' },
-      { url: submitted, status: 'submitted' },
-    ],
-    total: 2,
+    list: library.list.map((item) => ({
+      ...item,
+      alreadyAdded: item.url === existing,
+    })),
+    total: 3,
+    successfulTotal: 3,
+    alreadyAdded: 1,
   });
+  assert.deepEqual(
+    await listSuccessfulTargets(owner, destination, {
+      ...page,
+      search: 'receipt',
+    }),
+    {
+      list: [{ url: submitted, status: 'submitted', alreadyAdded: false }],
+      total: 1,
+      successfulTotal: 3,
+      alreadyAdded: 1,
+    }
+  );
   await assert.rejects(
     listSuccessfulTargets(other, destination, page),
     /Website not found/
@@ -343,11 +357,13 @@ test('successful targets use original entry URLs and create fresh destination ta
   );
   assert.deepEqual(
     await addToWebsite(owner, destination, { successfulTargets: 'all' }),
-    { added: 1, skipped: 0 }
+    { added: 1, skipped: 2 }
   );
   assert.deepEqual(await listSuccessfulTargets(owner, destination, page), {
-    list: [],
-    total: 0,
+    list: library.list.map((item) => ({ ...item, alreadyAdded: true })),
+    total: 3,
+    successfulTotal: 3,
+    alreadyAdded: 3,
   });
   const tasks = await listRecords(owner, { ...page, websiteId: destination });
   assert.equal(tasks.total, 3);
@@ -418,14 +434,16 @@ test('add all reads new successes after the preview and handles more than a manu
   });
   const preview = await listSuccessfulTargets(owner, destination, page);
   assert.equal(preview.list.length, page.pageSize);
-  assert.equal(preview.total, MAX_ADD_BATCH);
+  assert.equal(preview.total, MAX_ADD_BATCH + 1);
+  assert.equal(preview.successfulTotal, preview.total);
+  assert.equal(preview.alreadyAdded, 1);
   await record(owner, 'after-preview', 'live', {
     targetUrl: `${prefix}latest`,
   });
 
   assert.deepEqual(
     await addToWebsite(owner, destination, { successfulTargets: 'all' }),
-    { added: MAX_ADD_BATCH + 1, skipped: 0 }
+    { added: MAX_ADD_BATCH + 1, skipped: 1 }
   );
   assert.equal(
     (await listRecords(owner, { ...page, websiteId: destination })).total,
@@ -433,7 +451,7 @@ test('add all reads new successes after the preview and handles more than a manu
   );
   assert.deepEqual(
     await addToWebsite(owner, destination, { successfulTargets: 'all' }),
-    { added: 0, skipped: 0 }
+    { added: 0, skipped: MAX_ADD_BATCH + 2 }
   );
 
   await record(owner, 'next-success', 'submitted', {
@@ -441,7 +459,7 @@ test('add all reads new successes after the preview and handles more than a manu
   });
   assert.deepEqual(
     await addToWebsite(owner, destination, { successfulTargets: 'all' }),
-    { added: 1, skipped: 0 }
+    { added: 1, skipped: MAX_ADD_BATCH + 2 }
   );
 });
 

@@ -3,6 +3,7 @@ import {
   count,
   desc,
   eq,
+  exists,
   getTableColumns,
   inArray,
   isNotNull,
@@ -170,18 +171,30 @@ type TargetEntry = { id: string | null; link: string };
 
 function successfulTargetQuery(
   userId: string,
-  websiteId?: string,
-  search?: string,
-  urls?: string[]
+  { websiteId, urls }: { websiteId?: string; urls?: string[] } = {}
 ) {
   const destination = alias(websiteBacklink, 'already_assigned_target');
   const paid = alias(websiteBacklink, 'known_paid_target');
   const catalog = alias(backlink, 'successful_target_catalog');
   const hasLive = sql<number>`max(case when ${websiteBacklink.operationStatus} = 'live' then 1 else 0 end)`;
+  const alreadyAdded = websiteId
+    ? exists(
+        db()
+          .select({ id: destination.id })
+          .from(destination)
+          .where(
+            and(
+              eq(destination.websiteId, websiteId),
+              eq(destination.targetUrl, websiteBacklink.targetUrl)
+            )
+          )
+      )
+    : sql`0`;
   const query = db()
     .select({
       link: websiteBacklink.targetUrl,
       id: sql<string | null>`max(${catalog.id})`,
+      alreadyAdded: sql<number>`${alreadyAdded}`.as('already_added'),
       hasLive: hasLive.as('has_live'),
       lastSuccess: sql<number>`max(${websiteBacklink.updatedAt})`.as(
         'last_success'
@@ -199,19 +212,6 @@ function successfulTargetQuery(
     .where(
       and(
         ...conditions(userId, { successfulOnly: true }),
-        websiteId
-          ? notExists(
-              db()
-                .select({ id: destination.id })
-                .from(destination)
-                .where(
-                  and(
-                    eq(destination.websiteId, websiteId),
-                    eq(destination.targetUrl, websiteBacklink.targetUrl)
-                  )
-                )
-            )
-          : undefined,
         notInArray(
           websiteBacklink.targetUrl,
           db()
@@ -245,7 +245,6 @@ function successfulTargetQuery(
               )
             )
         ),
-        search ? like(websiteBacklink.targetUrl, `%${search}%`) : undefined,
         urls
           ? sql`${websiteBacklink.targetUrl} in (select value from json_each(${JSON.stringify(urls)}))`
           : undefined
@@ -261,31 +260,46 @@ export async function listSuccessfulTargets(
   f: { page: number; pageSize: number; search?: string }
 ) {
   if (websiteId) await requireWebsite(userId, websiteId);
-  const matches = successfulTargetQuery(userId, websiteId, f.search).as(
+  const matches = successfulTargetQuery(userId, { websiteId }).as(
     'successful_targets'
   );
+  const visible = f.search ? like(matches.link, `%${f.search}%`) : undefined;
   const [rows, [result]]: [
-    { url: string; hasLive: number }[],
-    { total: number }[],
+    { url: string; hasLive: number; alreadyAdded: number }[],
+    { total: number; successfulTotal: number; alreadyAdded: number }[],
   ] = await Promise.all([
     db()
-      .select({ url: matches.link, hasLive: matches.hasLive })
+      .select({
+        url: matches.link,
+        hasLive: matches.hasLive,
+        alreadyAdded: matches.alreadyAdded,
+      })
       .from(matches)
-      .orderBy(
-        ...(websiteId ? [desc(matches.hasLive)] : []),
-        desc(matches.lastSuccess),
-        matches.link
-      )
+      .where(visible)
+      .orderBy(desc(matches.lastSuccess), matches.link)
       .limit(f.pageSize)
       .offset((f.page - 1) * f.pageSize),
-    db().select({ total: count() }).from(matches),
+    db()
+      .select({
+        total: visible
+          ? sql<number>`count(case when ${visible} then 1 end)`
+          : count(),
+        successfulTotal: count(),
+        alreadyAdded: sql<number>`count(case when ${matches.alreadyAdded} then 1 end)`,
+      })
+      .from(matches),
   ]);
   return {
-    list: rows.map(({ url, hasLive }) => ({
+    list: rows.map(({ url, hasLive, alreadyAdded }) => ({
       url,
       status: hasLive ? ('live' as const) : ('submitted' as const),
+      ...(websiteId && { alreadyAdded: Boolean(alreadyAdded) }),
     })),
     total: result.total,
+    ...(websiteId && {
+      successfulTotal: result.successfulTotal,
+      alreadyAdded: result.alreadyAdded,
+    }),
   };
 }
 
@@ -323,8 +337,8 @@ async function addSuccessfulTargets(
     throw new BacklinkError('Select at least one successful target');
   // Resolve the complete set at the time of the click, including successes
   // recorded since the picker was opened.
-  const candidates = successfulTargetQuery(userId, w.id, undefined, urls);
-  const rows: TargetEntry[] = await (urls
+  const candidates = successfulTargetQuery(userId, { websiteId: w.id, urls });
+  const rows: (TargetEntry & { alreadyAdded: number })[] = await (urls
     ? candidates.limit(MAX_ADD_BATCH + 1)
     : candidates);
   if (urls && rows.length > MAX_ADD_BATCH)
@@ -335,7 +349,7 @@ async function addSuccessfulTargets(
   const ids = await createPendingRecords(
     userId,
     w,
-    rows.filter(({ link }) => isHttpUrl(link))
+    rows.filter(({ link, alreadyAdded }) => !alreadyAdded && isHttpUrl(link))
   );
   const counts = await Promise.all(
     chunk(ids, MAX_ADD_BATCH).map(

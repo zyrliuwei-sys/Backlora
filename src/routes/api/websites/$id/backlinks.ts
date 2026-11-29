@@ -15,12 +15,18 @@ import { respData } from '@/lib/resp';
 
 const GET = withSession(async ({ request, params, userId }) => {
   const { page, pageSize, search } = pageParams(request);
-  const { list, total } = await listSuccessfulTargets(userId, params.id, {
-    page,
-    pageSize,
-    search: search?.slice(0, 200),
+  const { list, total, successfulTotal, alreadyAdded } =
+    await listSuccessfulTargets(userId, params.id, {
+      page,
+      pageSize,
+      search: search?.slice(0, 200),
+    });
+  return respData({
+    list,
+    pagination: { page, pageSize, total },
+    successfulTotal,
+    alreadyAdded,
   });
-  return respData({ list, pagination: { page, pageSize, total } });
 });
 
 /**

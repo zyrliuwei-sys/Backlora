@@ -6,10 +6,11 @@ the project last pulled**, oldest of those first.
 
 ## 2026-11-29 — Add all current successful backlink URLs in one click
 
-The project's Successful URLs picker refreshes its count while open. Add all
-reads the current eligible URLs across all pages and adds the ones missing
-from that project. The 3,000-link limit still applies to explicit selections.
-No migration is required.
+The project's Successful URLs picker lists the same eligible URLs as the
+Successful submissions card. It refreshes the total, marks URLs already in
+the project, and shows how many are missing. Sync all reads the current
+eligible set and inserts missing URLs across all pages. The 3,000-link limit
+still applies to explicit selections. No migration is required.
 
 ## 2026-11-29 — Create a new batch for each named import
 

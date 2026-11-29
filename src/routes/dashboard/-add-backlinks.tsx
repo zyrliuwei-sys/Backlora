@@ -36,6 +36,12 @@ type AddResult = {
   libraryAdded?: number;
 };
 type SuccessfulSelection = string[] | 'all';
+type ProjectSuccessfulTargets = Paged<
+  SuccessfulTarget & { alreadyAdded: boolean }
+> & {
+  successfulTotal: number;
+  alreadyAdded: number;
+};
 type AddInput =
   | { batchIds: string[] }
   | { successfulTargets: SuccessfulSelection }
@@ -105,13 +111,16 @@ function SuccessfulPicker({
       page,
     ],
     queryFn: () =>
-      apiGet<Paged<SuccessfulTarget>>(
+      apiGet<ProjectSuccessfulTargets>(
         `/api/websites/${websiteId}/backlinks?${qs({ search, page, pageSize })}`
       ),
     refetchInterval: 15_000,
   });
   const rows = candidates.data?.list ?? [];
+  const available = rows.filter(({ alreadyAdded }) => !alreadyAdded);
   const total = candidates.data?.pagination.total ?? 0;
+  const successfulTotal = candidates.data?.successfulTotal;
+  const alreadyAdded = candidates.data?.alreadyAdded ?? 0;
 
   return (
     <div className="space-y-3">
@@ -131,11 +140,20 @@ function SuccessfulPicker({
           disabled={pending}
           onClick={() => onAdd('all')}
         >
-          {candidates.isSuccess && !input.trim() && !search
-            ? m['dash.add.successful_add_all']({ count: total })
+          {successfulTotal !== undefined
+            ? m['dash.add.successful_add_all']({ count: successfulTotal })
             : m['dash.add.successful_add_all_latest']()}
         </Button>
       </div>
+      {successfulTotal !== undefined && (
+        <p className="text-muted-foreground text-xs tabular-nums" role="status">
+          {m['dash.add.successful_counts']({
+            total: successfulTotal,
+            added: alreadyAdded,
+            missing: successfulTotal - alreadyAdded,
+          })}
+        </p>
+      )}
       {candidates.isError ? (
         <p role="alert" className="text-destructive text-sm">
           {m['dash.add.load_error']()}
@@ -154,10 +172,13 @@ function SuccessfulPicker({
             <Button
               size="sm"
               variant="ghost"
-              disabled={pending || rows.every(({ url }) => selected.has(url))}
+              disabled={
+                pending || available.every(({ url }) => selected.has(url))
+              }
               onClick={() =>
                 setSelected(
-                  (value) => new Set([...value, ...rows.map(({ url }) => url)])
+                  (value) =>
+                    new Set([...value, ...available.map(({ url }) => url)])
                 )
               }
             >
@@ -175,12 +196,12 @@ function SuccessfulPicker({
             )}
           </div>
           <ul className="max-h-72 divide-y overflow-auto rounded-lg border">
-            {rows.map(({ url, status }) => (
+            {rows.map(({ url, status, alreadyAdded }) => (
               <li key={url}>
                 <label className="hover:bg-muted/40 has-[[data-checked]]:bg-primary/5 flex cursor-pointer items-center gap-3 px-3 py-2.5 text-sm">
                   <Checkbox
-                    checked={selected.has(url)}
-                    disabled={pending}
+                    checked={!alreadyAdded && selected.has(url)}
+                    disabled={pending || alreadyAdded}
                     onCheckedChange={(checked) =>
                       setSelected((current) => {
                         const next = new Set(current);
@@ -193,11 +214,20 @@ function SuccessfulPicker({
                   <span className="min-w-0 flex-1 truncate" title={url}>
                     {url}
                   </span>
-                  <Badge variant={status === 'live' ? 'default' : 'secondary'}>
-                    {status === 'live'
-                      ? m['dash.my.success_live']()
-                      : m['dash.add.successful_submitted']()}
-                  </Badge>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {alreadyAdded && (
+                      <Badge variant="outline">
+                        {m['dash.add.successful_in_project']()}
+                      </Badge>
+                    )}
+                    <Badge
+                      variant={status === 'live' ? 'default' : 'secondary'}
+                    >
+                      {status === 'live'
+                        ? m['dash.my.success_live']()
+                        : m['dash.add.successful_submitted']()}
+                    </Badge>
+                  </div>
                 </label>
               </li>
             ))}
@@ -357,7 +387,13 @@ export function AddBacklinksPanel({
         }
         toast.success(message);
       } else {
-        const message = m['dash.add.done'](r);
+        const message =
+          'successfulTargets' in input && input.successfulTargets === 'all'
+            ? m['dash.add.successful_sync_done']({
+                total: r.added + r.skipped,
+                added: r.added,
+              })
+            : m['dash.add.done'](r);
         if ('successfulTargets' in input && r.added === 0) {
           toast.info(message);
           return;
