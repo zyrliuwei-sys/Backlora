@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 const directory = await mkdtemp(join(tmpdir(), 'backlora-tasks-'));
 Object.assign(process.env, {
@@ -94,7 +94,8 @@ const {
 } = await import('../src/modules/backlinks/websites');
 const { readVerificationMail, routeIncomingMail, verificationOf } =
   await import('../src/modules/backlinks/verification-mail');
-const { COMPANY_FOUNDED_YEAR_KEY } = await import('../src/config/backlinks');
+const { COMPANY_FOUNDED_YEAR_KEY, MAX_ADD_BATCH } =
+  await import('../src/config/backlinks');
 after(async () => {
   await disposeD1?.();
   await rm(directory, { recursive: true, force: true });
@@ -391,6 +392,57 @@ test('a new successful submission is reusable without a library entry', async ()
   assert.equal(next.website_id, destination);
   assert.equal(next.attempt_count, 1);
   assert.equal(next.proof, null);
+});
+
+test('add all reads new successes after the preview and handles more than a manual batch', async () => {
+  const owner = await fixture();
+  const destination = `${owner}-other`;
+  const sourceDomain = `${owner}.example.test`;
+  const prefix = `https://directory.example.test/${owner}/all/`;
+  const page = { page: 1, pageSize: 20 };
+  await db().run(sql`
+    WITH RECURSIVE numbers(n) AS (
+      SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ${MAX_ADD_BATCH + 1}
+    )
+    INSERT INTO ${websiteBacklink}
+      (id, user_id, website_id, source_domain, source_url, target_domain, target_url, operation_status)
+    SELECT
+      ${owner + '-all-'} || n, ${owner}, ${owner},
+      ${sourceDomain}, ${'https://' + sourceDomain},
+      'directory.example.test', ${prefix} || n, 'submitted'
+    FROM numbers
+  `);
+  await record(owner, 'already-added', 'pending', {
+    websiteId: destination,
+    targetUrl: `${prefix}1`,
+  });
+  const preview = await listSuccessfulTargets(owner, destination, page);
+  assert.equal(preview.list.length, page.pageSize);
+  assert.equal(preview.total, MAX_ADD_BATCH);
+  await record(owner, 'after-preview', 'live', {
+    targetUrl: `${prefix}latest`,
+  });
+
+  assert.deepEqual(
+    await addToWebsite(owner, destination, { successfulTargets: 'all' }),
+    { added: MAX_ADD_BATCH + 1, skipped: 0 }
+  );
+  assert.equal(
+    (await listRecords(owner, { ...page, websiteId: destination })).total,
+    MAX_ADD_BATCH + 2
+  );
+  assert.deepEqual(
+    await addToWebsite(owner, destination, { successfulTargets: 'all' }),
+    { added: 0, skipped: 0 }
+  );
+
+  await record(owner, 'next-success', 'submitted', {
+    targetUrl: `${prefix}next`,
+  });
+  assert.deepEqual(
+    await addToWebsite(owner, destination, { successfulTargets: 'all' }),
+    { added: 1, skipped: 0 }
+  );
 });
 
 test('legacy project support mail still forwards and stays scoped to the original project and lease', async () => {

@@ -321,13 +321,13 @@ async function addSuccessfulTargets(
   const urls = selection === 'all' ? undefined : [...new Set(selection)];
   if (urls && urls.length === 0)
     throw new BacklinkError('Select at least one successful target');
-  const rows: TargetEntry[] = await successfulTargetQuery(
-    userId,
-    w.id,
-    undefined,
-    urls
-  ).limit(MAX_ADD_BATCH + 1);
-  if (rows.length > MAX_ADD_BATCH)
+  // Resolve the complete set at the time of the click, including successes
+  // recorded since the picker was opened.
+  const candidates = successfulTargetQuery(userId, w.id, undefined, urls);
+  const rows: TargetEntry[] = await (urls
+    ? candidates.limit(MAX_ADD_BATCH + 1)
+    : candidates);
+  if (urls && rows.length > MAX_ADD_BATCH)
     throw new BacklinkError(
       `Select at most ${MAX_ADD_BATCH} successful targets`
     );
@@ -337,16 +337,21 @@ async function addSuccessfulTargets(
     w,
     rows.filter(({ link }) => isHttpUrl(link))
   );
-  if (!ids.length) return { added: 0, skipped: urls?.length ?? rows.length };
-  const [{ total: added }] = await db()
-    .select({ total: count() })
-    .from(websiteBacklink)
-    .where(
-      and(
-        eq(websiteBacklink.websiteId, w.id),
-        sql`${websiteBacklink.id} in (select value from json_each(${JSON.stringify(ids)}))`
-      )
-    );
+  const counts = await Promise.all(
+    chunk(ids, MAX_ADD_BATCH).map(
+      (part) =>
+        db()
+          .select({ total: count() })
+          .from(websiteBacklink)
+          .where(
+            and(
+              eq(websiteBacklink.websiteId, w.id),
+              sql`${websiteBacklink.id} in (select value from json_each(${JSON.stringify(part)}))`
+            )
+          ) as Promise<{ total: number }[]>
+    )
+  );
+  const added = counts.reduce((sum, [row]) => sum + row.total, 0);
   return { added, skipped: (urls?.length ?? rows.length) - added };
 }
 

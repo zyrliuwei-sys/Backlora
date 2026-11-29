@@ -4,6 +4,13 @@ Read this when a project built from this template pulls newer template code.
 Entries are newest first. Apply **every entry dated after the template version
 the project last pulled**, oldest of those first.
 
+## 2026-11-29 — Add all current successful backlink URLs in one click
+
+The project's Successful URLs picker refreshes its count while open. Add all
+reads the current eligible URLs across all pages and adds the ones missing
+from that project. The 3,000-link limit still applies to explicit selections.
+No migration is required.
+
 ## 2026-11-29 — Create a new batch for each named import
 
 Named imports create a separate batch using the submitted name. If the same

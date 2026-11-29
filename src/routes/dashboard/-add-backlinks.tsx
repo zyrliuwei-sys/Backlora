@@ -108,6 +108,7 @@ function SuccessfulPicker({
       apiGet<Paged<SuccessfulTarget>>(
         `/api/websites/${websiteId}/backlinks?${qs({ search, page, pageSize })}`
       ),
+    refetchInterval: 15_000,
   });
   const rows = candidates.data?.list ?? [];
   const total = candidates.data?.pagination.total ?? 0;
@@ -125,15 +126,15 @@ function SuccessfulPicker({
             setPage(1);
           }}
         />
-        {!input.trim() && !search && total > 0 && total <= MAX_ADD_BATCH && (
-          <Button
-            variant="outline"
-            disabled={pending}
-            onClick={() => onAdd('all')}
-          >
-            {m['dash.add.successful_add_all']({ count: total })}
-          </Button>
-        )}
+        <Button
+          variant="outline"
+          disabled={pending}
+          onClick={() => onAdd('all')}
+        >
+          {candidates.isSuccess && !input.trim() && !search
+            ? m['dash.add.successful_add_all']({ count: total })
+            : m['dash.add.successful_add_all_latest']()}
+        </Button>
       </div>
       {candidates.isError ? (
         <p role="alert" className="text-destructive text-sm">
