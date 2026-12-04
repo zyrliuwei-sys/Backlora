@@ -362,6 +362,26 @@ test('failure recovery distinguishes official partner badges, eligibility, free 
   assert.ok(updated.includes('最多处理 10 个任务；不得付款。'));
 });
 
+test('stored jobs continue past a site blocker and can reuse a public badge without a connection', () => {
+  const original = [
+    '3. 每个产品在本批开始时只做一次互链能力预检：旧检查。',
+    '5. 目标站要求互链且 badge-connection 的 ready=true 时，必须先安装。',
+    '最多处理 10 个任务。',
+  ].join('\n');
+  const updated = upgradeSubmissionRecoveryPrompt(original);
+
+  assert.equal(upgradeSubmissionRecoveryPrompt(updated), updated);
+  assert.doesNotMatch(updated, /旧检查|必须先安装/);
+  assert.match(updated, /只要还有额度且队列可领，就调用 start 继续下一条/);
+  assert.match(
+    updated,
+    /即使 badge-connection 返回 ready=false，也可以验证并复用已公开的徽章/
+  );
+  assert.match(updated, /外站身份无法核实/);
+  assert.match(updated, /收件或审核证据是在提交后核对的结果/);
+  assert.match(updated, /最多处理 10 个任务/);
+});
+
 test('server-rendered dialog can generate instructions before the browser origin exists', () => {
   const primary = buildPrimaryPrompt({ ...options, baseUrl: '' });
   const full = buildAgentInstructions({ baseUrl: '', primary, custom: '' });

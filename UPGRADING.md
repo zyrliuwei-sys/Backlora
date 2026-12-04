@@ -865,3 +865,13 @@ New tasks use the current project setting. Older attempts retain their original
 identity and enter account review when it differs. Automatic website selection
 skips projects that lack a Google login email. Existing copied commands should
 be regenerated. No database migration is required.
+
+## 2026-12-03 — Continue after an individual backlink blocker
+
+New agent prompts apply account and reciprocal-link checks to the current
+target only. They check for an existing public official badge before opening
+the installation workflow. After reporting an individual blocker, the runner
+continues to the next eligible task within the original batch limit.
+
+Refresh older saved job prompts with `upgradeSubmissionRecoveryPrompt` or
+copy a new prompt. No database migration is required.
